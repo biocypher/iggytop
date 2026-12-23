@@ -90,6 +90,9 @@ def map_species_terms(terms: list[str], zooma: bool = False) -> dict:
         ):
             query_term = "Severe acute respiratory syndrome coronavirus 2"
 
+        # "Epstein barr virus" is the same name as "Epstein-Barr virus", only punctuated differently.
+        query_term = re.sub(r"(?i)\bepstein[\s-]+barr\b", "Epstein-Barr", query_term)
+
         words = query_term.split()
         if words:
             normalized_words = [words[0]]
@@ -550,6 +553,9 @@ def map_antigen_names(antigen_list: list[str]) -> dict[str, str]:
 
         # Remove bracketed species/organism/etc. info
         cleaned = re.sub(r"\[.*?\]", "", original)
+
+        # Remove the chain prefix PDB-derived names carry ("Chain C, melanocyte protein PMEL")
+        cleaned = re.sub(r"(?i)^\s*chain\s+[a-z0-9]+,\s*", "", cleaned)
 
         # Normalize whitespace and case
         cleaned = " ".join(cleaned.strip().split()).lower()
