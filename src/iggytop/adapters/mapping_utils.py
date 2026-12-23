@@ -530,26 +530,29 @@ def _iter_nonempty(values):
             yield value
 
 
-def map_antigen_names(antigen_list: list[str]) -> list[str]:
-    """Clean antigen names by removing bracketed species/organism info
+def map_antigen_names(antigen_list: list[str]) -> dict[str, str]:
+    """Clean antigen names by removing bracketed species/organism info and case-folding them.
+
+    The cleaned name becomes an `antigen:<name>` node id, so sources spelling the same antigen
+    differently must agree on one form.
+
     Args:
         antigen_list: List of antigen names to clean.
 
     Returns:
         Dictionary mapping original names to cleaned names.
     """
-    # TODO: improve antigen names harmonization
     cleaned_map = {}
     for name in antigen_list:
         if not name:
             continue
-        original = str(name).strip()
+        original = str(name)
 
         # Remove bracketed species/organism/etc. info
         cleaned = re.sub(r"\[.*?\]", "", original)
 
-        # Normalize whitespace
-        cleaned = " ".join(cleaned.strip().split())
+        # Normalize whitespace and case
+        cleaned = " ".join(cleaned.strip().split()).lower()
 
         cleaned_map[original] = cleaned
 
