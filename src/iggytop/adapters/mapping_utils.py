@@ -59,6 +59,13 @@ def map_species_terms(terms: list[str], zooma: bool = False) -> dict:
         for prefix in manual_disambiguation:
             if term_lower.startswith(prefix.lower()):
                 suffix = term[len(prefix) :]
+                # Only expand a standalone abbreviation ("HHV 6" -> "Human herpesvirus 6"). A term that merely
+                # starts with the same word is already a full name and is left alone, so that e.g.
+                # "Human herpesvirus 4" does not become "Homo sapiens herpesvirus 4".
+                if suffix.lstrip()[:1].isalpha():
+                    continue
+                if suffix[:1].isdigit():  # e.g. "SARS-CoV" + "2 Alpha": keep the number a separate word
+                    suffix = " " + suffix
                 query_term = manual_disambiguation[prefix] + suffix
                 break
         else:
