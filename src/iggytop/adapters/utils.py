@@ -6,8 +6,11 @@ import importlib.resources
 import json
 import os
 import re
+import shutil
+import zipfile
 from datetime import datetime
 from logging import getLogger
+from pathlib import Path
 from typing import List
 
 import pandas as pd
@@ -101,6 +104,78 @@ def get_file_checksum(file_path: str) -> str | None:
         for byte_block in iter(lambda: f.read(4096), b""):
             sha256_hash.update(byte_block)
     return sha256_hash.hexdigest()
+
+
+# Request headers for source downloads. Some sources reject the default `python-requests/<version>` user agent
+# that BioCypher/pooch send (McPAS-TCR resets the connection, IEDB answers 403), so we identify ourselves instead.
+DOWNLOAD_HEADERS = {"User-Agent": "iggytop (https://github.com/biocypher/iggytop)"}
+
+
+def download_file(url: str, dest_path: str | Path, max_age_days: int = 30, timeout: int = 120) -> Path:
+    """
+    Downloads `url` to `dest_path` with an explicit user agent, reusing a cached copy younger than `max_age_days`.
+
+    Raises:
+        FileNotFoundError: If the download fails or the server returns an empty body (IEDB/CEDAR answer
+            unknown files with HTTP 200 and no content).
+    """
+    dest_path = Path(dest_path)
+    if dest_path.exists() and dest_path.stat().st_size > 0:
+        age_days = (datetime.now().timestamp() - dest_path.stat().st_mtime) / 86400
+        if age_days < max_age_days:
+            return dest_path
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest_path.with_name(dest_path.name + ".part")
+    print(f"Downloading {url}")
+    try:
+        with requests.get(url, headers=DOWNLOAD_HEADERS, stream=True, timeout=timeout) as response:
+            response.raise_for_status()
+            with open(tmp_path, "wb") as f:
+                for chunk in response.iter_content(chunk_size=1 << 16):
+                    f.write(chunk)
+    except requests.RequestException as e:
+        tmp_path.unlink(missing_ok=True)
+        raise FileNotFoundError(f"Failed to download {url}: {e}") from e
+
+    if tmp_path.stat().st_size == 0:
+        tmp_path.unlink(missing_ok=True)
+        raise FileNotFoundError(f"Server returned an empty file for {url} (file may have been renamed or removed upstream)")
+
+    tmp_path.replace(dest_path)
+    return dest_path
+
+
+def download_iedb_receptor_exports(base_url: str, dest_dir: str | Path, max_age_days: int = 30) -> tuple[str, str]:
+    """
+    Downloads and extracts the TCR and BCR full exports of an IEDB-style database (IEDB, CEDAR).
+
+    Args:
+        base_url: Site root, e.g. ``https://www.iedb.org``.
+        dest_dir: Directory to store the zips and their extracted CSVs in.
+        max_age_days: Re-download if the cached zip is older than this.
+
+    Returns:
+        Paths to the TCR and BCR CSV files.
+    """
+    dest_dir = Path(dest_dir)
+    paths = []
+    for receptor in ("tcr", "bcr"):
+        fname = f"{receptor}_full"
+        zip_path = download_file(f"{base_url}/downloader.php?file_name=doc/{fname}.zip", dest_dir / f"{fname}.zip", max_age_days)
+        csv_path = dest_dir / f"{fname}.csv"
+        if not csv_path.exists() or csv_path.stat().st_mtime < zip_path.stat().st_mtime:
+            try:
+                with zipfile.ZipFile(zip_path) as zf:
+                    member = next((m for m in zf.namelist() if Path(m).name == csv_path.name), None)
+                    if member is None:
+                        raise FileNotFoundError(f"'{csv_path.name}' not found in {zip_path} (contents: {zf.namelist()})")
+                    with zf.open(member) as src, open(csv_path, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+            except zipfile.BadZipFile as e:
+                raise FileNotFoundError(f"Downloaded file {zip_path} is not a valid zip: {e}") from e
+        paths.append(str(csv_path))
+    return paths[0], paths[1]
 
 
 def _process_epitope_sequence(seq: str | None) -> str | None:

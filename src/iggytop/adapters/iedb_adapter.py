@@ -1,14 +1,17 @@
 import logging
-import os
-import zipfile
 
 import pandas as pd
-import requests
 from biocypher import BioCypher
 
 from .base_adapter import BaseAdapter
 from .constants import REGISTRY_KEYS
-from .utils import get_pmids_batch, harmonize_sequences, map_assay_ids_to_methods, normalize_table_strings
+from .utils import (
+    download_iedb_receptor_exports,
+    get_pmids_batch,
+    harmonize_sequences,
+    map_assay_ids_to_methods,
+    normalize_table_strings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -16,16 +19,14 @@ logger = logging.getLogger(__name__)
 class IEDBAdapter(BaseAdapter):
     """BioCypher adapter for the Immune Epitope Database `IEDB <https://www.iedb.org/>`_."""
 
-    DB_URL = "https://www.iedb.org/downloader.php?file_name=doc/receptor_full_v3.zip"
-    """URL to download the IEDB database."""
+    DB_URL = "https://www.iedb.org/database_export_v3.php"
+    """IEDB export page; the TCR and BCR full exports are downloaded separately from `SITE_URL`."""
+    SITE_URL = "https://www.iedb.org"
+    """IEDB site root used to build the export download URLs."""
     DB_DIR = "iedb_latest"
     """Directory name for the downloaded database."""
     DB_NAME = "IEDB"
     """Name of the database."""
-    TCR_FNAME = "tcr_full_v3.csv"
-    """File name of the TCR data in IEDB."""
-    BCR_FNAME = "bcr_full_v3.csv"
-    """File name of the BCR data in IEDB."""
     available_receptors = ["TCR", "BCR"]
     """Receptor types available in IEDB."""
 
@@ -39,89 +40,8 @@ class IEDBAdapter(BaseAdapter):
         Returns:
             Paths to the latest TCR and BCR release files.
         """
-        # Create cache directory manually
         self.set_metadata(version="v3", source_url=self.DB_URL)
-
-        zip_file_path = self.cache_dir / "iedb_latest/receptor_full_v3.zip"
-        extracted_dir = self.cache_dir / "iedb_latest/receptor_full_v3_extracted"
-
-        # Check if already downloaded and extracted
-        if extracted_dir.exists():
-            tcr_path = None
-            bcr_path = None
-
-            # Search for the specific files
-            for root, _dirs, files in os.walk(extracted_dir):
-                for file in files:
-                    if file == self.TCR_FNAME:
-                        tcr_path = os.path.join(root, file)
-                    elif file == self.BCR_FNAME:
-                        bcr_path = os.path.join(root, file)
-
-            # If both files found, return them
-            if tcr_path and os.path.exists(tcr_path) and bcr_path and os.path.exists(bcr_path):
-                return tcr_path, bcr_path
-
-        # Download with proper headers using requests
-        # The custom headers are necessary because IEDB blocks non-browser requests
-        user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
-        headers = {
-            "User-Agent": user_agent,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Referer": "https://www.iedb.org/",
-            "Accept-Encoding": "gzip, deflate, br",
-            "Connection": "keep-alive",
-        }
-
-        try:
-            zip_file_path.parent.mkdir(exist_ok=True)
-            print(f"Downloading IEDB data from {self.DB_URL}")
-            response = requests.get(self.DB_URL, headers=headers, stream=True, timeout=60)
-            response.raise_for_status()
-
-            # Save the zip file
-            with open(zip_file_path, "wb") as f:
-                for chunk in response.iter_content(chunk_size=8192):
-                    f.write(chunk)
-
-            print(f"Downloaded to {zip_file_path}")
-
-            # Extract the zip file
-            extracted_dir.mkdir(exist_ok=True)
-            with zipfile.ZipFile(zip_file_path, "r") as zip_ref:
-                zip_ref.extractall(extracted_dir)
-
-            print(f"Extracted to {extracted_dir}")
-
-            # Search for the specific files (same logic as original)
-            tcr_path = None
-            bcr_path = None
-
-            for root, _dirs, files in os.walk(extracted_dir):
-                for file in files:
-                    if file == self.TCR_FNAME:
-                        tcr_path = os.path.join(root, file)
-                    elif file == self.BCR_FNAME:
-                        bcr_path = os.path.join(root, file)
-
-            if not tcr_path or not os.path.exists(tcr_path):
-                raise FileNotFoundError(f"TCR file '{self.TCR_FNAME}' not found in IEDB database")
-
-            if not bcr_path or not os.path.exists(bcr_path):
-                raise FileNotFoundError(f"BCR file '{self.BCR_FNAME}' not found in IEDB database")
-
-            print(f"Found TCR file: {tcr_path}")
-            print(f"Found BCR file: {bcr_path}")
-
-            return tcr_path, bcr_path
-
-        except requests.RequestException as e:
-            raise FileNotFoundError(f"Failed to download IEDB database: {e}")
-        except zipfile.BadZipFile as e:
-            raise FileNotFoundError(f"Downloaded file is not a valid zip: {e}")
-        except Exception as e:
-            raise FileNotFoundError(f"Error processing IEDB download: {e}")
+        return download_iedb_receptor_exports(self.SITE_URL, self.cache_dir / self.DB_DIR)
 
     def read_table(
         self,
