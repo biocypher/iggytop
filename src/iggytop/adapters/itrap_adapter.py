@@ -159,7 +159,7 @@ class ITRAPAdapter(BaseAdapter):
         table[REGISTRY_KEYS.CHAIN_1_ORGANISM_KEY] = "Homo sapiens"
         table[REGISTRY_KEYS.CHAIN_2_ORGANISM_KEY] = "Homo sapiens"
         table[REGISTRY_KEYS.TISSUE_KEY] = "PBMC"
-        table[REGISTRY_KEYS.PUBLICATION_KEY] = "PMID: 37133356; 10XGenomics"
+        table[REGISTRY_KEYS.PUBLICATION_KEY] = "37133356"
 
         # ITRAP is the curated output of the 10x Genomics dextramer benchmark: every
         # pairing comes from a single-cell pMHC-dextramer multiplexed binding assay.
