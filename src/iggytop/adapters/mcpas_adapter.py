@@ -1,5 +1,5 @@
 import pandas as pd
-from biocypher import BioCypher, FileDownload
+from biocypher import BioCypher
 
 from .base_adapter import BaseAdapter
 from .constants import REGISTRY_KEYS
@@ -11,7 +11,7 @@ from .mapping_utils import (
     combine_assays,
     note_unmapped_assay,
 )
-from .utils import harmonize_sequences, normalize_table_strings
+from .utils import download_file, harmonize_sequences, normalize_table_strings
 
 # McPAS encodes the assay in the numeric "Antigen.identification.method" column:
 # 1 = pMHC multimer, 2.x = in-vitro stimulation (by antigen form), 3 = isolated
@@ -56,21 +56,8 @@ class MCPASAdapter(BaseAdapter):
             Path to the latest release file.
         """
         self.set_metadata(version="latest", source_url=self.DB_URL)
-        mcpas_resource = FileDownload(
-            name=self.DB_DIR,
-            url_s=self.DB_URL,
-            lifetime=30,
-            is_dir=False,
-        )
-
-        mcpas_path = bc.download(mcpas_resource)
-
-        if not mcpas_path:
-            raise FileNotFoundError(f"Failed to download MCPAS-TCR database from {self.DB_URL}")
-
-        # mcpas_path = "../data/MCPAS-TCR1.csv"
-
-        return mcpas_path[0]
+        # Not via BioCypher's FileDownload: the server resets connections from the python-requests user agent it sends.
+        return str(download_file(self.DB_URL, self.cache_dir / self.DB_DIR / "McPAS-TCR.csv"))
 
     def read_table(self, bc: BioCypher, table_path: str, receptors: list[str], test: bool = False) -> pd.DataFrame:
         """

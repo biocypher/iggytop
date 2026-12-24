@@ -59,6 +59,13 @@ def map_species_terms(terms: list[str], zooma: bool = False) -> dict:
         for prefix in manual_disambiguation:
             if term_lower.startswith(prefix.lower()):
                 suffix = term[len(prefix) :]
+                # Only expand a standalone abbreviation ("HHV 6" -> "Human herpesvirus 6"). A term that merely
+                # starts with the same word is already a full name and is left alone, so that e.g.
+                # "Human herpesvirus 4" does not become "Homo sapiens herpesvirus 4".
+                if suffix.lstrip()[:1].isalpha():
+                    continue
+                if suffix[:1].isdigit():  # e.g. "SARS-CoV" + "2 Alpha": keep the number a separate word
+                    suffix = " " + suffix
                 query_term = manual_disambiguation[prefix] + suffix
                 break
         else:
@@ -82,6 +89,9 @@ def map_species_terms(terms: list[str], zooma: bool = False) -> dict:
             or "severe acute respiratory coronavirus 2" in query_term.lower()
         ):
             query_term = "Severe acute respiratory syndrome coronavirus 2"
+
+        # "Epstein barr virus" is the same name as "Epstein-Barr virus", only punctuated differently.
+        query_term = re.sub(r"(?i)\bepstein[\s-]+barr\b", "Epstein-Barr", query_term)
 
         words = query_term.split()
         if words:
@@ -523,26 +533,32 @@ def _iter_nonempty(values):
             yield value
 
 
-def map_antigen_names(antigen_list: list[str]) -> list[str]:
-    """Clean antigen names by removing bracketed species/organism info
+def map_antigen_names(antigen_list: list[str]) -> dict[str, str]:
+    """Clean antigen names by removing bracketed species/organism info and case-folding them.
+
+    The cleaned name becomes an `antigen:<name>` node id, so sources spelling the same antigen
+    differently must agree on one form.
+
     Args:
         antigen_list: List of antigen names to clean.
 
     Returns:
         Dictionary mapping original names to cleaned names.
     """
-    # TODO: improve antigen names harmonization
     cleaned_map = {}
     for name in antigen_list:
         if not name:
             continue
-        original = str(name).strip()
+        original = str(name)
 
         # Remove bracketed species/organism/etc. info
         cleaned = re.sub(r"\[.*?\]", "", original)
 
-        # Normalize whitespace
-        cleaned = " ".join(cleaned.strip().split())
+        # Remove the chain prefix PDB-derived names carry ("Chain C, melanocyte protein PMEL")
+        cleaned = re.sub(r"(?i)^\s*chain\s+[a-z0-9]+,\s*", "", cleaned)
+
+        # Normalize whitespace and case
+        cleaned = " ".join(cleaned.strip().split()).lower()
 
         cleaned_map[original] = cleaned
 

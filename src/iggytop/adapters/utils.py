@@ -6,8 +6,12 @@ import importlib.resources
 import json
 import os
 import re
+import shutil
+import time
+import zipfile
 from datetime import datetime
 from logging import getLogger
+from pathlib import Path
 from typing import List
 
 import pandas as pd
@@ -101,6 +105,78 @@ def get_file_checksum(file_path: str) -> str | None:
         for byte_block in iter(lambda: f.read(4096), b""):
             sha256_hash.update(byte_block)
     return sha256_hash.hexdigest()
+
+
+# Request headers for source downloads. Some sources reject the default `python-requests/<version>` user agent
+# that BioCypher/pooch send (McPAS-TCR resets the connection, IEDB answers 403), so we identify ourselves instead.
+DOWNLOAD_HEADERS = {"User-Agent": "iggytop (https://github.com/biocypher/iggytop)"}
+
+
+def download_file(url: str, dest_path: str | Path, max_age_days: int = 30, timeout: int = 120) -> Path:
+    """
+    Downloads `url` to `dest_path` with an explicit user agent, reusing a cached copy younger than `max_age_days`.
+
+    Raises:
+        FileNotFoundError: If the download fails or the server returns an empty body (IEDB/CEDAR answer
+            unknown files with HTTP 200 and no content).
+    """
+    dest_path = Path(dest_path)
+    if dest_path.exists() and dest_path.stat().st_size > 0:
+        age_days = (datetime.now().timestamp() - dest_path.stat().st_mtime) / 86400
+        if age_days < max_age_days:
+            return dest_path
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest_path.with_name(dest_path.name + ".part")
+    print(f"Downloading {url}")
+    try:
+        with requests.get(url, headers=DOWNLOAD_HEADERS, stream=True, timeout=timeout) as response:
+            response.raise_for_status()
+            with open(tmp_path, "wb") as f:
+                for chunk in response.iter_content(chunk_size=1 << 16):
+                    f.write(chunk)
+    except requests.RequestException as e:
+        tmp_path.unlink(missing_ok=True)
+        raise FileNotFoundError(f"Failed to download {url}: {e}") from e
+
+    if tmp_path.stat().st_size == 0:
+        tmp_path.unlink(missing_ok=True)
+        raise FileNotFoundError(f"Server returned an empty file for {url} (file may have been renamed or removed upstream)")
+
+    tmp_path.replace(dest_path)
+    return dest_path
+
+
+def download_iedb_receptor_exports(base_url: str, dest_dir: str | Path, max_age_days: int = 30) -> tuple[str, str]:
+    """
+    Downloads and extracts the TCR and BCR full exports of an IEDB-style database (IEDB, CEDAR).
+
+    Args:
+        base_url: Site root, e.g. ``https://www.iedb.org``.
+        dest_dir: Directory to store the zips and their extracted CSVs in.
+        max_age_days: Re-download if the cached zip is older than this.
+
+    Returns:
+        Paths to the TCR and BCR CSV files.
+    """
+    dest_dir = Path(dest_dir)
+    paths = []
+    for receptor in ("tcr", "bcr"):
+        fname = f"{receptor}_full"
+        zip_path = download_file(f"{base_url}/downloader.php?file_name=doc/{fname}.zip", dest_dir / f"{fname}.zip", max_age_days)
+        csv_path = dest_dir / f"{fname}.csv"
+        if not csv_path.exists() or csv_path.stat().st_mtime < zip_path.stat().st_mtime:
+            try:
+                with zipfile.ZipFile(zip_path) as zf:
+                    member = next((m for m in zf.namelist() if Path(m).name == csv_path.name), None)
+                    if member is None:
+                        raise FileNotFoundError(f"'{csv_path.name}' not found in {zip_path} (contents: {zf.namelist()})")
+                    with zf.open(member) as src, open(csv_path, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+            except zipfile.BadZipFile as e:
+                raise FileNotFoundError(f"Downloaded file {zip_path} is not a valid zip: {e}") from e
+        paths.append(str(csv_path))
+    return paths[0], paths[1]
 
 
 def _process_epitope_sequence(seq: str | None) -> str | None:
@@ -463,10 +539,72 @@ def harmonize_sequences(bc, table: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
-def get_iedb_ids_batch(bc: BioCypher, epitopes: list[str], chunk_size: int = 150) -> dict[str, int]:
+_IEDB_API_RETRY_STATUSES = {429, 500, 502, 503, 504}
+_IEDB_API_GATEWAY_STATUSES = {500, 502, 504}
+_IEDB_API_MAX_ATTEMPTS = 6
+_IEDB_API_BASE_DELAY = 5.0  # seconds; doubled per attempt -> 5, 10, 20, 40, 80 (~2.5 min in total)
+_IEDB_API_MAX_DELAY = 120.0
+_IEDB_EXACT_CHUNK_SIZE = 150
+# Substring (`ilike *X*`) queries scan the whole epitope table: ~0.6 s per epitope, and the API gateway gives up
+# after ~40 s (HTTP 502). 25 epitopes (~15 s) leaves headroom; heavier chunks are split on demand.
+_IEDB_SUBSTRING_CHUNK_SIZE = 25
+
+
+class IEDBAPIError(RuntimeError):
+    """Raised when a query-api.iedb.org request still fails after all retries."""
+
+
+class IEDBAPIQueryTooHeavyError(IEDBAPIError):
+    """Raised (without retrying) when the API gateway gives up on a query; the caller should split it."""
+
+
+def _iedb_api_get(bc: BioCypher, request_name: str, url: str, splittable: bool = False) -> list[dict]:
+    """
+    Fetches (and caches via BioCypher) one query-api.iedb.org request, retrying transient failures.
+
+    The API rate-limits bursts of requests with HTTP 429 and occasionally answers 5xx or drops connections.
+    These are retried with exponential backoff (honouring ``Retry-After``). Failed requests are not cached by
+    BioCypher, so a retry really re-queries the API. If a request still fails, an :class:`IEDBAPIError` is raised:
+    silently returning no data would drop IEDB IDs / PMIDs / assay methods from the release without notice.
+
+    With ``splittable=True``, a gateway error (500/502/504) raises :class:`IEDBAPIQueryTooHeavyError` right away:
+    these are deterministic timeouts of queries that are too heavy, so retrying the same query does not help.
+    """
+    logger = getLogger("biocypher")
+    for attempt in range(1, _IEDB_API_MAX_ATTEMPTS + 1):
+        try:
+            paths = bc.download(APIRequest(name=request_name, url_s=[url], lifetime=30))
+            with open(paths[0]) as f:
+                return json.load(f)
+        except requests.HTTPError as e:
+            response = e.response
+            status = response.status_code if response is not None else None
+            if status not in _IEDB_API_RETRY_STATUSES:
+                raise IEDBAPIError(f"IEDB API request {request_name} failed with HTTP {status}: {url[:200]}") from e
+            if splittable and status in _IEDB_API_GATEWAY_STATUSES:
+                raise IEDBAPIQueryTooHeavyError(f"IEDB API gateway error (HTTP {status}) for {request_name}") from e
+            retry_after = response.headers.get("Retry-After") if response is not None else None
+            error = f"HTTP {status}"
+        except (requests.ConnectionError, requests.Timeout) as e:
+            retry_after = None
+            error = type(e).__name__
+
+        if attempt == _IEDB_API_MAX_ATTEMPTS:
+            raise IEDBAPIError(f"IEDB API request {request_name} still failing after {attempt} attempts ({error}): {url[:200]}")
+
+        delay = _IEDB_API_BASE_DELAY * 2 ** (attempt - 1)
+        if retry_after is not None and retry_after.isdigit():
+            delay = max(delay, float(retry_after))
+        delay = min(delay, _IEDB_API_MAX_DELAY)
+        logger.warning(f"IEDB API request {request_name} failed ({error}), retry {attempt}/{_IEDB_API_MAX_ATTEMPTS - 1} in {delay:.0f}s.")
+        time.sleep(delay)
+
+
+def get_iedb_ids_batch(bc: BioCypher, epitopes: list[str], chunk_size: int = _IEDB_EXACT_CHUNK_SIZE) -> dict[str, int]:
     """Retrieve IEDB IDs for multiple epitopes using batched requests.
 
-    First tries exact matches, then falls back to substring matches for unmatched epitopes.
+    First tries exact matches, then falls back to substring matches for unmatched epitopes. Only an exact match
+    yields an `iedb:` IRI; a substring match contributes the antigen annotation but leaves the `seq:` IRI alone.
 
     Args:
         bc: Biocypher instance for the donwnload
@@ -479,6 +617,7 @@ def get_iedb_ids_batch(bc: BioCypher, epitopes: list[str], chunk_size: int = 150
     base_url = "https://query-api.iedb.org/epitope_search"
     epitope_to_iedb = {}
     unmatched_epitopes = []
+    annotated_count = 0
     epitopes = [e for e in epitopes if e is not None]
 
     # Step 1: Try exact matches first
@@ -486,7 +625,7 @@ def get_iedb_ids_batch(bc: BioCypher, epitopes: list[str], chunk_size: int = 150
 
     for i in range(0, len(epitopes), chunk_size):
         chunk = epitopes[i : i + chunk_size]
-        epitope_matches = _get_epitope_data(bc, chunk, base_url, match_type="exact")
+        epitope_matches = _query_epitopes(bc, chunk, base_url, match_type="exact")
 
         # Map results to the dictionary
         for epitope in chunk:
@@ -528,11 +667,11 @@ def get_iedb_ids_batch(bc: BioCypher, epitopes: list[str], chunk_size: int = 150
             f"Found {len(epitopes) - len(unmatched_epitopes)} exact IEDB ID matches. "
             f"Trying substring matches for {len(unmatched_epitopes)} remaining epitopes..."
         )
-        chunk_size = chunk_size // 2
+        chunk_size = _IEDB_SUBSTRING_CHUNK_SIZE
 
         for i in range(0, len(unmatched_epitopes), chunk_size):
             chunk = unmatched_epitopes[i : i + chunk_size]
-            substring_matches = _get_epitope_data(bc, chunk, base_url, match_type="substring")
+            substring_matches = _query_epitopes(bc, chunk, base_url, match_type="substring")
 
             for epitope_seq in chunk:
                 best_match = None
@@ -555,21 +694,36 @@ def get_iedb_ids_batch(bc: BioCypher, epitopes: list[str], chunk_size: int = 150
                         organism = None
 
                     epitope_to_iedb[epitope_seq] = {
-                        "iri": f"iedb:{best_match.get('structure_id')}",
+                        "iri": f"seq:{epitope_seq}",
                         "antigen": antigen,
                         "organism": organism,
                     }
+                    annotated_count += 1
 
     # Final statistics
     matched_count = sum(1 for ep, info in epitope_to_iedb.items() if info["iri"].startswith("iedb:"))
     total_eps = len(epitopes)
     getLogger("biocypher").info(
-        f"Epitope mapping results: {matched_count} of {total_eps} epitopes matched to IEDB IDs ({matched_count / total_eps * 100:.1f}%)"
+        f"Epitope mapping results: {matched_count} of {total_eps} epitopes matched to IEDB IDs "
+        f"({matched_count / total_eps * 100:.1f}%); {annotated_count} more annotated from a substring match but "
+        "kept under their own sequence ID."
     )
     return epitope_to_iedb
 
 
-def _get_epitope_data(bc: BioCypher, epitopes: list[str], base_url: str, match_type: str = "exact") -> list[dict]:
+def _query_epitopes(bc: BioCypher, epitopes: list[str], base_url: str, match_type: str = "exact") -> list[dict]:
+    """Like :func:`_get_epitope_data`, but halves the chunk (recursively) when the API gateway times out on it."""
+    try:
+        return _get_epitope_data(bc, epitopes, base_url, match_type, splittable=len(epitopes) > 1)
+    except IEDBAPIQueryTooHeavyError:
+        mid = len(epitopes) // 2
+        getLogger("biocypher").warning(
+            f"IEDB API timed out on a {match_type} query for {len(epitopes)} epitopes; splitting into {mid} + {len(epitopes) - mid}."
+        )
+        return _query_epitopes(bc, epitopes[:mid], base_url, match_type) + _query_epitopes(bc, epitopes[mid:], base_url, match_type)
+
+
+def _get_epitope_data(bc: BioCypher, epitopes: list[str], base_url: str, match_type: str = "exact", splittable: bool = False) -> list[dict]:
     """Get epitope data.
 
     Args:
@@ -596,22 +750,7 @@ def _get_epitope_data(bc: BioCypher, epitopes: list[str], base_url: str, match_t
         check = f"or=({','.join(conditions)})"
         url = f"{base_url}?{check}&select=structure_id,structure_descriptions,linear_sequence,curated_source_antigens&order=structure_id"
 
-    try:
-        iedb_request = APIRequest(
-            name=request_name,
-            url_s=[url],
-            lifetime=30,
-        )
-        paths = bc.download(iedb_request)
-
-        # Load the cached JSON file
-        if paths and len(paths) > 0:
-            with open(paths[0]) as f:
-                return json.load(f)
-
-    except Exception as e:
-        getLogger("biocypher").info(f"API request failed: {e}")
-        return []
+    return _iedb_api_get(bc, request_name, url, splittable=splittable)
 
 
 def get_pmids_batch(bc: BioCypher, reference_urls: list[int], chunk_size: int = 150) -> dict[int, str]:
@@ -684,22 +823,7 @@ def _get_reference_data(bc: BioCypher, reference_ids: list[int], base_url: str) 
 
     getLogger("biocypher").info(f"Request URL: {url[:100]}..." if len(url) > 100 else f"Request URL: {url}")
 
-    try:
-        iedb_request = APIRequest(
-            name=request_name,
-            url_s=[url],
-            lifetime=30,
-        )
-        paths = bc.download(iedb_request)
-
-        # Load the cached JSON file
-        if paths and len(paths) > 0:
-            with open(paths[0]) as f:
-                return json.load(f)
-
-    except Exception as e:
-        getLogger("biocypher").info(f"API request failed: {e}")
-        return []
+    return _iedb_api_get(bc, request_name, url)
 
 
 # IEDB/CEDAR receptor exports tag each record only with assay IDs; the method lives
@@ -779,14 +903,7 @@ def map_assay_ids_to_methods(bc: BioCypher, assay_id_series: "pd.Series", source
 def _get_assay_page(bc: BioCypher, url: str) -> list[dict]:
     """Fetch one keyset-paginated page of ``tcell_id, assay_names`` rows (cached)."""
     request_hash = hashlib.md5(url.encode()).hexdigest()
-    try:
-        paths = bc.download(APIRequest(name=f"iedb_tcr_assay_methods_{request_hash}", url_s=[url], lifetime=30))
-        if paths and len(paths) > 0:
-            with open(paths[0]) as f:
-                return json.load(f)
-    except Exception as e:
-        getLogger("biocypher").info(f"Assay method request failed: {e}")
-    return []
+    return _iedb_api_get(bc, f"iedb_tcr_assay_methods_{request_hash}", url)
 
 
 def save_airr_cells_json(airrcells: List[AirrCell], directory: str, filename: str = None, metadata: dict = None) -> None:

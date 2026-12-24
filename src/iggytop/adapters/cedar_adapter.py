@@ -1,13 +1,17 @@
 import logging
-import os
-from pathlib import Path
 
 import pandas as pd
-from biocypher import BioCypher, FileDownload
+from biocypher import BioCypher
 
 from .base_adapter import BaseAdapter
 from .constants import REGISTRY_KEYS
-from .utils import get_pmids_batch, harmonize_sequences, map_assay_ids_to_methods, normalize_table_strings
+from .utils import (
+    download_iedb_receptor_exports,
+    get_pmids_batch,
+    harmonize_sequences,
+    map_assay_ids_to_methods,
+    normalize_table_strings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -15,16 +19,14 @@ logger = logging.getLogger(__name__)
 class CEDARAdapter(BaseAdapter):
     """BioCypher adapter for the Cancer Epitope Database and Analysis Resource `CEDAR <https://cedar.iedb.org/>`_."""
 
-    DB_URL = "https://cedar.iedb.org/downloader.php?file_name=doc/receptor_full_v3.zip"
-    """URL to download the CEDAR database."""
+    DB_URL = "https://cedar.iedb.org/database_export_v3.php"
+    """CEDAR export page; the TCR and BCR full exports are downloaded separately from `SITE_URL`."""
+    SITE_URL = "https://cedar.iedb.org"
+    """CEDAR site root used to build the export download URLs."""
     DB_DIR = "cedar_latest"
     """Directory name for the downloaded database."""
     DB_NAME = "CEDAR"
     """Name of the database."""
-    TCR_FNAME = "tcr_full_v3.csv"
-    """File name of the TCR data in CEDAR."""
-    BCR_FNAME = "bcr_full_v3.csv"
-    """File name of the BCR data in CEDAR."""
     available_receptors = ["TCR", "BCR"]
     """Receptor types available in CEDAR."""
 
@@ -39,27 +41,7 @@ class CEDARAdapter(BaseAdapter):
             Paths to the latest TCR and BCR release files.
         """
         self.set_metadata(version="v3", source_url=self.DB_URL)
-        # Download CEDAR
-        cedar_resource = FileDownload(
-            name=self.DB_DIR,
-            url_s=self.DB_URL,
-            lifetime=30,
-            is_dir=False,
-        )
-
-        cedar_paths = bc.download(cedar_resource)
-        db_dir = Path(cedar_paths[0]).parent
-        for root, _dirs, files in os.walk(db_dir):
-            for file in files:
-                if file == self.TCR_FNAME:
-                    tcr_path = os.path.join(root, file)
-                elif file == self.BCR_FNAME:
-                    bcr_path = os.path.join(root, file)
-
-        if not tcr_path or not os.path.exists(tcr_path) or not bcr_path or not os.path.exists(bcr_path):
-            raise FileNotFoundError(f"Failed to download CEDAR database from {self.DB_URL}")
-
-        return tcr_path, bcr_path
+        return download_iedb_receptor_exports(self.SITE_URL, self.cache_dir / self.DB_DIR)
 
     def read_table(
         self,

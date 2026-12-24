@@ -31,8 +31,29 @@ _BATCAVE_ASSAY_CATEGORY: dict[str, str] = {
 
 # Some BATCAVE gene calls, e.g. "14-1*00(1200.3)" or "27 (34)", carry IMGT/V-QUEST's own fallback
 # format for a call it couldn't resolve to a specific allele: "*00". Stripping it lets tidytcells
-# resolve the gene, which V-QUEST already identified even without a specific allele.
-_GENE_CONFIDENCE_SUFFIX = re.compile(r"\s*(\*00)?\(\d+(\.\d+)?\)\Z")
+# resolve the gene, which V-QUEST already identified even without a specific allele. Unanchored, because
+# V-QUEST also reports several candidates in one string ("12-4*00(1953.6),12-3*00(1644)"), each scored;
+# tidytcells then resolves the cleaned list to its first (highest-scoring) candidate.
+_GENE_CONFIDENCE_SUFFIX = re.compile(r"\s*(\*00)?\(\d+(\.\d+)?\)")
+
+# V-QUEST also appends the gene's IMGT functionality to a call ("44*01 ORF", "1-1*01 F"); tidytcells wants
+# the bare call. Unanchored for the same multi-candidate reason as above.
+_GENE_FUNCTIONALITY_SUFFIX = re.compile(r"\s+(F|ORF|P)\b")
+
+# Some BATCAVE records (PMID 16051149) still use the pre-IMGT (Arden) mouse nomenclature. Its dotted names are
+# not formatting variants of the IMGT ones but a different numbering, so they must be translated rather than
+# reformatted: Vbeta8.1 is TRBV13-3, not TRBV8-1. Only correspondences confirmed against MGI's marker synonyms
+# are listed here (MRK_List2.rpt: Trbv13-3 "Tcrb-V8.1", Trbv13-2 "Tcrb-V8.2"). J genes keep their number in both
+# schemes, so there only the separator differs.
+_OLD_MOUSE_GENE_NAMES: dict[str, dict[str, str]] = {
+    "trbv": {"8.1": "13-3", "8.2": "13-2"},
+    "trbj": {"2.6": "2-6"},
+}
+
+# Old names that are also valid IMGT names, so they can only be translated where the source is known to use the
+# old nomenclature: "14" is Vbeta14, i.e. TRBV31 (MGI: Trbv31 "Tcrb-V14"), while IMGT's own TRBV14 is Vbeta13.
+_ARDEN_NOMENCLATURE_PMID = "16051149"
+_ARDEN_AMBIGUOUS_NAMES: dict[str, dict[str, str]] = {"trbv": {"14": "31"}}
 
 
 class BATCAVEAdapter(BaseAdapter):
@@ -141,6 +162,10 @@ class BATCAVEAdapter(BaseAdapter):
 
         for col in ["trav", "traj", "trbv", "trbj"]:
             table[col] = table[col].str.replace(_GENE_CONFIDENCE_SUFFIX, "", regex=True)
+            table[col] = table[col].str.replace(_GENE_FUNCTIONALITY_SUFFIX, "", regex=True)
+            table[col] = table[col].replace(_OLD_MOUSE_GENE_NAMES.get(col, {}))
+            is_arden = table["pmid"].astype(str).str.strip() == _ARDEN_NOMENCLATURE_PMID
+            table.loc[is_arden, col] = table.loc[is_arden, col].replace(_ARDEN_AMBIGUOUS_NAMES.get(col, {}))
 
         # Gene names in BATCAVE lack the locus prefix (e.g. "12-4" → "TRBV12-4")
         # Use masked assignment instead of apply so None values are not silently converted to np.nan
@@ -190,8 +215,15 @@ class BATCAVEAdapter(BaseAdapter):
         table_preprocessed = harmonize_sequences(bc, table)
 
         # avoid running api calls which do not hit (most epitopes unknown to IEDB)
-        table_preprocessed[REGISTRY_KEYS.EPITOPE_KEY] = table_preprocessed[REGISTRY_KEYS.EPITOPE_KEY + "_mutant"]
+        mutant = table_preprocessed[REGISTRY_KEYS.EPITOPE_KEY + "_mutant"]
+        is_mutant = mutant != table_preprocessed[REGISTRY_KEYS.EPITOPE_KEY]
+        table_preprocessed[REGISTRY_KEYS.EPITOPE_KEY] = mutant
         table_preprocessed.drop(columns=[REGISTRY_KEYS.EPITOPE_KEY + "_mutant"], inplace=True)
+
+        # The IRI looked up above identifies the index peptide. A mutant is a different epitope, so it keeps the
+        # index peptide's antigen annotation but gets an ID of its own; otherwise every mutant of a scan would
+        # share one epitope node with the wild type.
+        table_preprocessed.loc[is_mutant, REGISTRY_KEYS.EPITOPE_IEDB_ID_KEY] = "seq:" + mutant[is_mutant]
 
         return table_preprocessed
 
