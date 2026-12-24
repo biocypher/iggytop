@@ -603,7 +603,8 @@ def _iedb_api_get(bc: BioCypher, request_name: str, url: str, splittable: bool =
 def get_iedb_ids_batch(bc: BioCypher, epitopes: list[str], chunk_size: int = _IEDB_EXACT_CHUNK_SIZE) -> dict[str, int]:
     """Retrieve IEDB IDs for multiple epitopes using batched requests.
 
-    First tries exact matches, then falls back to substring matches for unmatched epitopes.
+    First tries exact matches, then falls back to substring matches for unmatched epitopes. Only an exact match
+    yields an `iedb:` IRI; a substring match contributes the antigen annotation but leaves the `seq:` IRI alone.
 
     Args:
         bc: Biocypher instance for the donwnload
@@ -616,6 +617,7 @@ def get_iedb_ids_batch(bc: BioCypher, epitopes: list[str], chunk_size: int = _IE
     base_url = "https://query-api.iedb.org/epitope_search"
     epitope_to_iedb = {}
     unmatched_epitopes = []
+    annotated_count = 0
     epitopes = [e for e in epitopes if e is not None]
 
     # Step 1: Try exact matches first
@@ -692,16 +694,19 @@ def get_iedb_ids_batch(bc: BioCypher, epitopes: list[str], chunk_size: int = _IE
                         organism = None
 
                     epitope_to_iedb[epitope_seq] = {
-                        "iri": f"iedb:{best_match.get('structure_id')}",
+                        "iri": f"seq:{epitope_seq}",
                         "antigen": antigen,
                         "organism": organism,
                     }
+                    annotated_count += 1
 
     # Final statistics
     matched_count = sum(1 for ep, info in epitope_to_iedb.items() if info["iri"].startswith("iedb:"))
     total_eps = len(epitopes)
     getLogger("biocypher").info(
-        f"Epitope mapping results: {matched_count} of {total_eps} epitopes matched to IEDB IDs ({matched_count / total_eps * 100:.1f}%)"
+        f"Epitope mapping results: {matched_count} of {total_eps} epitopes matched to IEDB IDs "
+        f"({matched_count / total_eps * 100:.1f}%); {annotated_count} more annotated from a substring match but "
+        "kept under their own sequence ID."
     )
     return epitope_to_iedb
 

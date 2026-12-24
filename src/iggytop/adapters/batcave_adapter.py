@@ -215,8 +215,15 @@ class BATCAVEAdapter(BaseAdapter):
         table_preprocessed = harmonize_sequences(bc, table)
 
         # avoid running api calls which do not hit (most epitopes unknown to IEDB)
-        table_preprocessed[REGISTRY_KEYS.EPITOPE_KEY] = table_preprocessed[REGISTRY_KEYS.EPITOPE_KEY + "_mutant"]
+        mutant = table_preprocessed[REGISTRY_KEYS.EPITOPE_KEY + "_mutant"]
+        is_mutant = mutant != table_preprocessed[REGISTRY_KEYS.EPITOPE_KEY]
+        table_preprocessed[REGISTRY_KEYS.EPITOPE_KEY] = mutant
         table_preprocessed.drop(columns=[REGISTRY_KEYS.EPITOPE_KEY + "_mutant"], inplace=True)
+
+        # The IRI looked up above identifies the index peptide. A mutant is a different epitope, so it keeps the
+        # index peptide's antigen annotation but gets an ID of its own; otherwise every mutant of a scan would
+        # share one epitope node with the wild type.
+        table_preprocessed.loc[is_mutant, REGISTRY_KEYS.EPITOPE_IEDB_ID_KEY] = "seq:" + mutant[is_mutant]
 
         return table_preprocessed
 
