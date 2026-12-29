@@ -325,7 +325,7 @@ wheels = [
 
 [[package]]
 name = "biocypher"
-version = "0.12.0"
+version = "0.19.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "appdirs" },
@@ -339,9 +339,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "treelib" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8f/26/66de2ed8ab9bb56e4df67c2b71df4e64c5c5f4200ad1591ea7e5b332751b/biocypher-0.12.0.tar.gz", hash = "sha256:2570c505089f523fa64c714d054a0e2d66dcd471c9d99ac5a97f38a06be1bd91", size = 5032645, upload-time = "2025-12-03T17:34:09.361Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0a/43/ac855099c04c5847d413db12bcc070eefc05c75a0b147f3a289175bbe121/biocypher-0.19.0.tar.gz", hash = "sha256:8f38f3d2a61daa89bb3de25dc4a13eea26c509778c2a9c91de59c23dbe28f495", size = 5265493, upload-time = "2026-12-24T15:58:07.24Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/56/72/92c046cb989e61c2c9137db5cbd93932ef3c1f1097ba73f1f04b77faf329/biocypher-0.12.0-py3-none-any.whl", hash = "sha256:6a99028eb694a11f72734db03880038db6e9d165c78617dc1b72c65a7e539780", size = 117880, upload-time = "2025-12-03T17:34:07.871Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/65/9f3efdd3d1e3072229ce73f51854387c72ccbe4657f2d279f1d3493a9b51/biocypher-0.19.0-py3-none-any.whl", hash = "sha256:045ee6f0fd640c00741d834f51878d92750763078d80ff42b5a1280ac9c64bd9", size = 139848, upload-time = "2026-12-24T15:58:05.568Z" },
 ]
 
 [[package]]
@@ -1107,7 +1107,7 @@ docs = [
 [package.metadata]
 requires-dist = [
     { name = "bio", specifier = ">=1.7.1" },
-    { name = "biocypher", specifier = ">=0.11.0" },
+    { name = "biocypher", specifier = ">=0.19.0" },
     { name = "ijson", specifier = ">=3.4.0.post0" },
     { name = "matplotlib", specifier = ">=3.10.0" },
     { name = "matplotlib-venn", specifier = ">=1.1.1" },

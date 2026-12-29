@@ -60,16 +60,8 @@ class MCPASAdapter(BaseAdapter):
             name=self.DB_DIR,
             url_s=self.DB_URL,
             lifetime=30,
-            is_dir=False,
         )
-
         mcpas_path = bc.download(mcpas_resource)
-
-        if not mcpas_path:
-            raise FileNotFoundError(f"Failed to download MCPAS-TCR database from {self.DB_URL}")
-
-        # mcpas_path = "../data/MCPAS-TCR1.csv"
-
         return mcpas_path[0]
 
     def read_table(self, bc: BioCypher, table_path: str, receptors: list[str], test: bool = False) -> pd.DataFrame:

@@ -25,8 +25,8 @@ class VDJDBAdapter(BaseAdapter):
     DB_DIR = "vdjdb_latest"
     """Directory name for the downloaded database."""
 
-    DB_FNAME = "vdjdb.txt"
-    """File name of the database."""
+    DB_FNAMES = ("vdjdb.txt", "vdjdb.txt.gz")
+    """Accepted file names of the database table (releases since 2026-11 ship it gzipped)."""
 
     DB_NAME = "VDJDB"
     """Name of the database."""
@@ -70,10 +70,11 @@ class VDJDBAdapter(BaseAdapter):
 
         release_data = response.json()
         version_tag = release_data.get("tag_name", "latest")
-        if not release_data.get("assets"):
+        assets = release_data.get("assets") or []
+        if not assets:
             raise FileNotFoundError(f"No assets found in latest release for {self.REPO_NAME}")
 
-        db_url = release_data["assets"][0]["browser_download_url"]
+        db_url = self._select_asset_url(assets)
 
         self.set_metadata(version=version_tag, source_url=db_url)
 
@@ -89,13 +90,30 @@ class VDJDBAdapter(BaseAdapter):
         db_dir = Path(vdjdb_paths[0]).parent
         for root, _dirs, files in os.walk(db_dir):
             for file in files:
-                if file == self.DB_FNAME:
+                if file in self.DB_FNAMES:
                     db_path = os.path.join(root, file)
 
         if not db_path or not os.path.exists(db_path):
             raise FileNotFoundError(f"Failed to download VDJDB database from {db_url}")
 
         return db_path
+
+    @staticmethod
+    def _select_asset_url(assets: list[dict]) -> str:
+        """
+        Picks the release asset containing the 22-column `vdjdb.txt` table.
+
+        Since the 2026-11-06 release, VDJdb ships several assets (provenance JSON, manifest, primary, AIRR, web and
+        legacy bundles); the classic table lives in `vdjdb-legacy-<tag>.zip`. Older releases ship a single
+        `vdjdb-<tag>.zip`.
+        """
+        names = {a["name"]: a["browser_download_url"] for a in assets}
+        for name, url in names.items():
+            if name.startswith("vdjdb-legacy-") and name.endswith(".zip"):
+                return url
+        if len(assets) == 1 and assets[0]["name"].endswith(".zip"):
+            return assets[0]["browser_download_url"]
+        raise FileNotFoundError(f"No VDJdb asset containing vdjdb.txt found among release assets: {sorted(names)}")
 
     def read_table(self, bc: BioCypher, table_path: str, receptors: list[str], test: bool = False) -> pd.DataFrame:
         """
