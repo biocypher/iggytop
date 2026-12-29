@@ -11,7 +11,7 @@ license = { text = "MIT" }
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "biocypher>=0.11.0",
+    "biocypher>=0.19.0",
     "pandas>=2.0.1",
     "PyGithub>=1",
     "requests>=2",

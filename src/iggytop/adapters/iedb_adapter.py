@@ -41,7 +41,7 @@ class IEDBAdapter(BaseAdapter):
             Paths to the latest TCR and BCR release files.
         """
         self.set_metadata(version="v3", source_url=self.DB_URL)
-        return download_iedb_receptor_exports(self.SITE_URL, self.cache_dir / self.DB_DIR)
+        return download_iedb_receptor_exports(bc, self.SITE_URL, self.DB_DIR)
 
     def read_table(
         self,
